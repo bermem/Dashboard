@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>AI Multi-Asset Training + Ranking System</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.6.0"></script>
+<style>
+body { background:#0e0e0e; color:#fff; font-family:Arial; padding:20px; }
+button { padding:8px; margin:5px; }
+table { width:100%; margin-top:15px; border-collapse:collapse; }
+th, td { padding:8px; border-bottom:1px solid #333; }
+.bull { color:#00ff99; }
+.bear { color:#ff4d4d; }
+</style>
+</head>
+<body>
+
+<h2>🤖 AI Multi-Asset Ranking System</h2>
+<button onclick="trainAll()">🧠 Train AI (All Assets)</button>
+<button onclick="rankAssets()">📊 Rank Market</button>
+
+<div id="output"></div>
+
+<script>
+const symbols = ["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT"];
+let model;
+
+// ===== FETCH =====
+async function fetchData(symbol){
+ let url=`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=1w&limit=200`;
+ let r=await fetch(url);
+ let d=await r.json();
+ return d.map(c=>({close:+c[4], volume:+c[5]}));
+}
+
+// ===== INDICATORS =====
+function EMA(d,p){ let k=2/(p+1),e=[d[0]]; for(let i=1;i<d.length;i++) e.push(d[i]*k+e[i-1]*(1-k)); return e; }
+function RSI(c,p=14){ let r=[]; for(let i=0;i<c.length;i++){ if(i<p){r.push(50);continue;} let g=0,l=0; for(let j=i-p+1;j<=i;j++){ let d=c[j]-c[j-1]; d>=0?g+=d:l+=Math.abs(d);} let rs=g/(l||1); r.push(100-(100/(1+rs))); } return r; }
+function MACD(c){ let e12=EMA(c,12), e26=EMA(c,26); let m=e12.map((v,i)=>v-e26[i]); let s=EMA(m,9); return {m,s}; }
+
+// ===== FEATURES =====
+function buildDataset(data){
+ let closes=data.map(x=>x.close);
+ let volume=data.map(x=>x.volume);
+ let rsi=RSI(closes);
+ let macd=MACD(closes);
+ let ema20=EMA(closes,20);
+ let ema50=EMA(closes,50);
+
+ let X=[], y=[];
+
+ for(let i=50;i<closes.length-1;i++){
+  let f=[
+    closes[i]-closes[i-1],
+    rsi[i]/100,
+    macd.m[i],
+    macd.s[i],
+    ema20[i]-ema50[i],
+    volume[i]/100000000
+  ];
+  let label = closes[i+1]>closes[i]?1:0;
+  X.push(f);
+  y.push(label);
+ }
+ return {X,y};
+}
+
+// ===== MODEL =====
+function buildModel(inputShape){
+ const m=tf.sequential();
+ m.add(tf.layers.dense({units:16,activation:'relu',inputShape:[inputShape]}));
+ m.add(tf.layers.dense({units:8,activation:'relu'}));
+ m.add(tf.layers.dense({units:1,activation:'sigmoid'}));
+ m.compile({optimizer:tf.train.adam(0.01),loss:'binaryCrossentropy'});
+ return m;
+}
+
+// ===== TRAIN ALL =====
+async function trainAll(){
+ let allX=[], allY=[];
+
+ for(let sym of symbols){
+  let d=await fetchData(sym);
+  let {X,y}=buildDataset(d);
+  allX.push(...X);
+  allY.push(...y);
+ }
+
+ const xs=tf.tensor2d(allX);
+ const ys=tf.tensor2d(allY,[allY.length,1]);
+
+ model=buildModel(allX[0].length);
+
+ await model.fit(xs,ys,{epochs:40,batchSize:32});
+
+ document.getElementById("output").innerHTML="✅ AI Trained on Multi-Assets";
+}
+
+// ===== RANK =====
+async function rankAssets(){
+ if(!model){ alert("Train AI first"); return; }
+
+ let results=[];
+
+ for(let sym of symbols){
+  let d=await fetchData(sym);
+  let {X}=buildDataset(d);
+  let last=X[X.length-1];
+
+  let pred=model.predict(tf.tensor2d([last]));
+  let prob=(await pred.data())[0];
+
+  results.push({sym,prob});
+ }
+
+ results.sort((a,b)=>b.prob-a.prob);
+
+ let html=`<h3>🔥 AI Ranking</h3><table><tr><th>Asset</th><th>Up %</th></tr>`;
+
+ results.forEach(r=>{
+  html+=`<tr>
+    <td>${r.sym}</td>
+    <td class="${r.prob>0.5?'bull':'bear'}">${(r.prob*100).toFixed(2)}%</td>
+  </tr>`;
+ });
+
+ html+=`</table>`;
+ document.getElementById("output").innerHTML=html;
+}
+
+</script>
+
+</body>
+</html>
